@@ -2,7 +2,14 @@ using UnityEngine;
 public partial class Sortie {
  public static bool InMenu=>Instance && Instance.page==2 && Instance.panel==3;
  public static float Mouse=>Instance?Instance.sensitivity:1;
- float sensitivity=1,master=1;
+ public static bool InvertY=>Instance&&Instance.invertY;
+ public static KeyCode EjectKey=>Instance?Instance.ejectKeys[Mathf.Clamp(Instance.ejectSlot,0,3)]:KeyCode.G;
+ public static string EjectKeyName=>EjectKey.ToString();
+ static readonly KeyCode[] ejectKeyChoices={KeyCode.G,KeyCode.H,KeyCode.J,KeyCode.B};
+ KeyCode[] ejectKeys=>ejectKeyChoices;
+ public const string FullscreenPreferenceKey="JET_Fullscreen";
+ float sensitivity=1,master=1,uiScale=1;
+ bool invertY,fullscreen=true;int ejectSlot;
  AudioSource motorTone;
  AudioClip engine,stepFX,landFX;
  float strideAt;
@@ -10,10 +17,55 @@ public partial class Sortie {
  void LoadOptions(){
     master=PlayerPrefs.GetFloat(PilotStore.Preference("Volume"),.8f);
     sensitivity=PlayerPrefs.GetFloat(PilotStore.Preference("Mouse"),1);
+    uiScale=Mathf.Clamp(PlayerPrefs.GetFloat(PilotStore.Preference("UiScale"),1),.8f,1f);
+    invertY=PlayerPrefs.GetInt(PilotStore.Preference("InvertY"),0)!=0;
+    ejectSlot=Mathf.Clamp(PlayerPrefs.GetInt(PilotStore.Preference("EjectSlot"),0),0,ejectKeyChoices.Length-1);
+    fullscreen=PlayerPrefs.GetInt(FullscreenPreferenceKey,1)!=0;
     AudioListener.volume=master;
+ }
+ void SaveFullscreen(bool on){
+    fullscreen=on;PlayerPrefs.SetInt(FullscreenPreferenceKey,on?1:0);PlayerPrefs.Save();
+ }
+ void SetFullscreenOption(bool on){
+    SaveFullscreen(on);ApplyDisplayPreference(true);
+ }
+ static bool DisplayArgsOverride(string[] args){
+    if(args==null)return false;
+    foreach(var raw in args){
+        if(string.IsNullOrEmpty(raw))continue;
+        string a=raw.Trim().ToLowerInvariant();
+        if(a=="-batchmode"||a=="-nographics"||a=="-popupwindow"||a=="-windowed"||
+           a=="-screen-fullscreen"||a.StartsWith("-screen-fullscreen=")||
+           a=="-screen-width"||a.StartsWith("-screen-width=")||
+           a=="-screen-height"||a.StartsWith("-screen-height=")||
+           a=="-window-mode"||a.StartsWith("-window-mode="))return true;
+    }
+    return false;
+ }
+ static void WindowedSize(int displayWidth,int displayHeight,out int width,out int height){
+    width=Mathf.Max(640,Mathf.Min(1600,Mathf.RoundToInt(displayWidth*.833333f)));
+    height=Mathf.RoundToInt(width*9f/16f);
+    if(displayHeight>0 && height>displayHeight-80){
+        height=Mathf.Max(480,displayHeight-80);
+        width=Mathf.RoundToInt(height*16f/9f);
+    }
+ }
+ void ApplyDisplayPreference(bool force=false){
+    if(Application.isBatchMode)return;
+    if(!force && DisplayArgsOverride(System.Environment.GetCommandLineArgs()))return;
+    int sw=Display.main.systemWidth,sh=Display.main.systemHeight;
+    if(sw<=0||sh<=0){sw=Screen.currentResolution.width;sh=Screen.currentResolution.height;}
+    if(sw<=0||sh<=0)return;
+    if(fullscreen){
+        Screen.SetResolution(sw,sh,FullScreenMode.FullScreenWindow);
+    }else{
+        int w,h;WindowedSize(sw,sh,out w,out h);
+        Screen.SetResolution(w,h,FullScreenMode.Windowed);
+    }
  }
  void StartSound(){
     LoadOptions();
+    ApplyDisplayPreference();
     motorTone=gameObject.AddComponent<AudioSource>();motorTone.loop=true;motorTone.volume=0;
     var rng=new System.Random(86);
     AudioClip Noise(string title,float seconds,float low,bool loop){
@@ -51,6 +103,6 @@ public partial class Sortie {
     foreach(var tex in faces)if(tex)Destroy(tex);
     foreach(var tex in emblems)if(tex)Destroy(tex);
     foreach(var m in paintsBySource.Values)if(m)Destroy(m);
-    foreach(Object o in new Object[]{engine,stepFX,landFX,tickUI,confirm,logo,shade,vertical,wheel,wake,fireGlow,font})if(o)Destroy(o);
+    foreach(Object o in new Object[]{engine,stepFX,landFX,tickUI,confirm,logo,shade,vertical,sheen,wheel,wake,fireGlow,navRed,navGreen,navWhite,skyMat,oceanMat,font,displayFont,cardSprite})if(o)Destroy(o);
  }
 }

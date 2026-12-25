@@ -8,14 +8,56 @@ using UnityEngine;
 
 // This store is local to the Windows user. It never participates in the LAN handshake.
 internal static class PilotStore {
+    [Serializable] internal sealed class SortieRecord {
+        public string when;
+        public int score,kills,assists,returns,medals;
+        public float duration;
+    }
+    [Serializable] internal sealed class Career {
+        public SortieRecord[] recent=new SortieRecord[0];
+        public int sorties,totalKills,totalAssists,totalReturns;
+        public int bestScore,bestKills,bestAssists;
+        public int lowFuelLandings,blackSmokeReturns,swimReturns;
+    }
     [Serializable] internal sealed class Profile {
         public string name,salt,verifier;
         public int portrait;
         public bool briefed;
+        public Career career;
     }
     internal static Profile Current { get; private set; }
     internal static string Preference(string key)=>Current==null?"Jet."+key:"Jet."+Current.salt+"."+key;
+    internal const string GuestGuideKey="Jet.GuideSeen";
+    internal static bool GuestBriefed=>PlayerPrefs.GetInt(GuestGuideKey,0)!=0;
+    internal static bool CompleteGuest(){
+        try{PlayerPrefs.SetInt(GuestGuideKey,1);PlayerPrefs.Save();return true;}
+        catch{return false;}
+    }
     internal static void SignOut(){Current=null;}
+    internal static Career EnsureCareer(){
+        if(Current==null)return null;
+        if(Current.career==null)Current.career=new Career();
+        return Current.career;
+    }
+    internal static bool SaveCurrent(){
+        if(Current==null)return false;
+        try{Store(FileFor(Current.name),Current,true);return true;}catch{return false;}
+    }
+    internal static Career RecordSortie(SortieRecord record){
+        var c=EnsureCareer();if(c==null||record==null)return null;
+        var recent=new SortieRecord[System.Math.Min(10,(c.recent==null?0:c.recent.Length)+1)];
+        recent[0]=record;
+        if(c.recent!=null)for(int i=0;i<recent.Length-1;i++)recent[i+1]=c.recent[i];
+        c.recent=recent;
+        c.sorties++;c.totalKills+=record.kills;c.totalAssists+=record.assists;c.totalReturns+=record.returns;
+        c.bestScore=System.Math.Max(c.bestScore,record.score);
+        c.bestKills=System.Math.Max(c.bestKills,record.kills);
+        c.bestAssists=System.Math.Max(c.bestAssists,record.assists);
+        if((record.medals&1)!=0)c.lowFuelLandings++;
+        if((record.medals&2)!=0)c.blackSmokeReturns++;
+        if((record.medals&4)!=0)c.swimReturns++;
+        SaveCurrent();return c;
+    }
     static string Root=>Path.Combine(Application.persistentDataPath,"Pilots");
     #if JET_QA
     internal static string TestFolder;

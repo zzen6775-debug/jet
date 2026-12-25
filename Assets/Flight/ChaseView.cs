@@ -18,6 +18,7 @@ public class ChaseView : MonoBehaviour
     FleetDesk desk;
     void LateUpdate()
     {
+        if(externalView){transform.SetPositionAndRotation(externalPos,externalRot);return;}
         if(Sortie.Block && !(Sortie.InMenu&&!jet.OnFoot))return;
         if(pilot && pilot.Active){pilot.View(transform);blur=0;orbit=Vector2.zero;ready=false;return;}
         if(Input.GetKeyDown(KeyCode.R) || Input.GetKeyDown(KeyCode.F2)) orbit=Vector2.zero;
@@ -27,7 +28,7 @@ public class ChaseView : MonoBehaviour
         Cursor.lockState=looking?CursorLockMode.Locked:CursorLockMode.None;
         if(looking) {
             orbit.x=Mathf.Repeat(180+orbit.x+Input.GetAxisRaw("Mouse X")*3,360)-180;
-            orbit.y=Mathf.Clamp(orbit.y-Input.GetAxisRaw("Mouse Y")*3,-58,65);
+            orbit.y=Mathf.Clamp(orbit.y-Input.GetAxisRaw("Mouse Y")*3*(Sortie.InvertY?-1f:1f),-58,65);
         } else orbit=Vector2.MoveTowards(orbit,Vector2.zero,Time.deltaTime*300);
         var q=Follow(Time.deltaTime,Input.GetKeyDown(KeyCode.R))*Quaternion.Euler(orbit.y,orbit.x,0);
         var pos=jet.transform.position+q*new Vector3(0,7,-25);
@@ -35,23 +36,60 @@ public class ChaseView : MonoBehaviour
         transform.SetPositionAndRotation(pos,q);
     }
     float blur;
-    Material speedFX;
+    public int dayPhase=1;
+    public bool externalView;
+    public Vector3 externalPos;
+    public Quaternion externalRot=Quaternion.identity;
+    Material speedFX,gradeFX;
     void OnEnable()
     {
         var shader=Resources.Load<Shader>("SpeedBlur");
         if(shader && shader.isSupported)
             speedFX=new Material(shader){hideFlags=HideFlags.HideAndDontSave};
+        var grade=Resources.Load<Shader>("JetGrade");
+        if(grade && grade.isSupported)gradeFX=new Material(grade){hideFlags=HideFlags.HideAndDontSave};
     }
     void OnRenderImage(RenderTexture source,RenderTexture dest)
     {
-        if(blur<.001f || !speedFX){ Graphics.Blit(source,dest); return; }
-        speedFX.SetFloat("_Amount",blur);
-        Graphics.Blit(source,dest,speedFX);
+        RenderTexture work=source,sped=null;
+        if(blur>=.001f && speedFX){
+            sped=RenderTexture.GetTemporary(source.width,source.height,0,source.format);
+            speedFX.SetFloat("_Amount",blur);
+            Graphics.Blit(source,sped,speedFX);work=sped;
+        }
+        if(!gradeFX){Graphics.Blit(work,dest);if(sped)RenderTexture.ReleaseTemporary(sped);return;}
+        int w=Mathf.Max(1,source.width/2),h=Mathf.Max(1,source.height/2);
+        var bright=RenderTexture.GetTemporary(w,h,0,RenderTextureFormat.DefaultHDR);
+        var tmp=RenderTexture.GetTemporary(w,h,0,RenderTextureFormat.DefaultHDR);
+        if(dayPhase==0){
+            gradeFX.SetFloat("_Threshold",.90f);gradeFX.SetFloat("_BloomIntensity",.25f);gradeFX.SetFloat("_Exposure",.985f);
+            gradeFX.SetFloat("_Contrast",1.075f);gradeFX.SetFloat("_Saturation",1.11f);gradeFX.SetFloat("_Warmth",.02f);
+            gradeFX.SetFloat("_Vignette",.19f);gradeFX.SetFloat("_Grain",.010f);gradeFX.SetFloat("_Chromatic",.0006f);gradeFX.SetFloat("_Tonemap",.19f);
+        }else if(dayPhase>=2){
+            gradeFX.SetFloat("_Threshold",.74f);gradeFX.SetFloat("_BloomIntensity",.50f);gradeFX.SetFloat("_Exposure",1.12f);
+            gradeFX.SetFloat("_Contrast",1.09f);gradeFX.SetFloat("_Saturation",1.03f);gradeFX.SetFloat("_Warmth",-.02f);
+            gradeFX.SetFloat("_Vignette",.30f);gradeFX.SetFloat("_Grain",.014f);gradeFX.SetFloat("_Chromatic",.001f);gradeFX.SetFloat("_Tonemap",.24f);
+        }else{
+            gradeFX.SetFloat("_Threshold",.82f);gradeFX.SetFloat("_BloomIntensity",.42f);gradeFX.SetFloat("_Exposure",1.04f);
+            gradeFX.SetFloat("_Contrast",1.07f);gradeFX.SetFloat("_Saturation",1.10f);gradeFX.SetFloat("_Warmth",.08f);
+            gradeFX.SetFloat("_Vignette",.26f);gradeFX.SetFloat("_Grain",.012f);gradeFX.SetFloat("_Chromatic",.0009f);gradeFX.SetFloat("_Tonemap",.22f);
+        }
+        Graphics.Blit(work,bright,gradeFX,0);
+        for(int n=0;n<2;n++){
+            gradeFX.SetVector("_BlurDir",new Vector4(1f+.55f*n,0,0,0));
+            Graphics.Blit(bright,tmp,gradeFX,1);
+            gradeFX.SetVector("_BlurDir",new Vector4(0,1f+.55f*n,0,0));
+            Graphics.Blit(tmp,bright,gradeFX,1);
+        }
+        gradeFX.SetTexture("_BloomTex",bright);
+        Graphics.Blit(work,dest,gradeFX,2);
+        RenderTexture.ReleaseTemporary(bright);RenderTexture.ReleaseTemporary(tmp);
+        if(sped)RenderTexture.ReleaseTemporary(sped);
     }
     void OnDisable()
     {
         Cursor.lockState=CursorLockMode.None;
-        if(speedFX) Destroy(speedFX);
+        if(speedFX) Destroy(speedFX);if(gradeFX)Destroy(gradeFX);
     }
     JetWeapons weapons;
     Camera lens;
@@ -143,7 +181,7 @@ public class ChaseView : MonoBehaviour
             if(weapons.KillFlash>0)Label(x,212,"TARGET DOWN",18,amber);
         }
         Bar(22,133,194,34,dark);
-        Label(119,133,$"HP   {Mathf.CeilToInt(jet.Health)} / 100",16,jet.Health<50?amber:white);
+        Label(119,133,$"HP   {Mathf.CeilToInt(jet.Health)} / {Mathf.CeilToInt(jet.MaxHealth)}",16,jet.Health<jet.MaxHealth*.5f?amber:white);
         if(jet.Grounded){
             Bar(22,172,194,34,dark);
             Label(119,172,$"LANDING   -{jet.LandingLoss:0.#} HP",14,jet.LandingLoss>0?amber:white);

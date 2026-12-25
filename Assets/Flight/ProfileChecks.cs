@@ -48,7 +48,7 @@ public partial class Sortie {
     yield return WaitResult();Check(SignedIn==null&&notice!="","wrong password");
     passcode.text=secret;Probe(293,491);yield return WaitResult();
     Check(SignedIn!=null&&guide<0&&Portrait==2,"repeat login");
-    Probe(786,495);Check(guide==0,"replay");Probe(1120,120);Probe(275,556);
+    Probe(790,546);Check(guide==0,"replay");Probe(1120,120);Probe(275,556);
     Probe(310,552);callSign.text="海风02";passcode.text=repeat.text=secret;Probe(842,560);yield return WaitResult();
     Check(guide==0&&LocalName=="海风02","second account");
     Probe(1120,120);Check(guide<0&&SignedIn!=null&&SignedIn.briefed,"skip");

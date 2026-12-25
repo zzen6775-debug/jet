@@ -22,7 +22,7 @@ public partial class Sortie {
         RenderTexture.active=null;
     }
     Shot("air",gold+new Vector3(650,540,-1700),gold+Vector3.up*130);
-    Shot("far",new Vector3(0,410,0),new Vector3(0,160,6400));
+        Shot("far",WorldLayout.ScalePoint(new Vector3(0,410,0)),WorldLayout.ScalePoint(new Vector3(0,160,6400)));
     Shot("ground",purple+new Vector3(0,.4f,-8),purple+Vector3.up*1.2f);
     Shot("dive",purple+new Vector3(18,950,-145),purple);
     view.targetTexture=null;RenderTexture.ReleaseTemporary(rt);Destroy(tex);

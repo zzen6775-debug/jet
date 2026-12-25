@@ -4,28 +4,68 @@ using System.Collections.Generic;
 [DefaultExecutionOrder(20)]
 public class GroundCrew : MonoBehaviour
 {
+    // Parachute glide envelope. Previous: dive 11 / neutral 7 / brake 3.5 m/s
+    // horizontal, 6.5 m/s descent, 65 deg/s turn. The canopy now descends much
+    // faster in every mode while retaining a slow brake/flare for landing.
+    public const float ChuteNeutralSpeed=10.5f,ChuteForwardSpeed=16f,ChuteBrakeSpeed=5.5f;
+    public const float ChuteNeutralDescent=10.5f,ChuteDiveDescent=12f,ChuteBrakeDescent=8.5f;
+    public const float ChuteTurnRate=85f;
     JetFlight jet;
     CharacterController motor;
     Transform suit,hand,nozzle;
-    Transform[] legs=new Transform[2],arms=new Transform[2];
+    PilotRig rig;
+    Transform pilotTemplate;
+    float walkBlend,runBlend,carryBlend,swimBlend,airTime,chuteSpeed,chuteBank;
     readonly Dictionary<string,Material> colors=new Dictionary<string,Material>();
     readonly List<Transform> pumps=new List<Transform>();
     Transform stations,source;
     BoxCollider fuselage;
     LineRenderer hose;
+    GameObject canopy;
+    LineRenderer[] chuteLines;
     float yaw,tilt,cycle,fall;
     bool exhausted;
     float liftLag;
     float jumpBuffer,grace,landing;
     public bool Airborne=>Active && Position.y>0 && !motor.isGrounded && (fall>0 || fall< -3);
     public void Jump(){if(Active && Position.y>0)jumpBuffer=.12f;}
-    void ResetStep(){liftLag=jumpBuffer=grace=landing=fall=0;suit.localPosition=Vector3.zero;}
+    void ResetStep(){
+        liftLag=jumpBuffer=grace=landing=fall=0;walkBlend=runBlend=carryBlend=swimBlend=airTime=chuteSpeed=chuteBank=0;
+        suit.localPosition=Vector3.zero;if(rig)rig.ResetPose();
+    }
+    void Awake(){
+        // Production scenes still serialize the legacy block-man template.
+        // Replace it in memory with the articulated Resources prefab before
+        // Sortie.Start builds the world / pack and before Setup clones her.
+        var prefab=Resources.Load<GameObject>("Pilot");
+        if(!prefab)return;
+        var template=Instantiate(prefab,transform,false);
+        template.name="PilotArtV2";template.SetActive(false);
+        if(pilotArt)pilotArt.gameObject.SetActive(false);
+        pilotTemplate=template.transform;pilotArt=pilotTemplate;
+    }
     public float Stamina {get;private set;}=100;
     public bool Carrying=>source!=null;
     public bool Active=>jet && jet.OnFoot;
     public Vector3 Position=>motor.transform.position;
     public bool NearJet=>Vector3.Distance(Position+Vector3.up,transform.position)<6.8f;
     public bool Fueling {get;private set;}
+    public bool Repairing {get;private set;}
+    public float RepairProgress {get;private set;}
+    public bool CanopyActive=>canopy&&canopy.activeSelf;
+    public bool RepairNeeded => jet && (jet.Health<jet.MaxHealth-.01f||jet.WingDamage>0||jet.EngineDamage>0||jet.TankDamage>0);
+    public bool InRepairSpot {
+        get {
+            if(!Active||!jet.Grounded||jet.Speed>.01f||jet.Crashed||!NearJet)return false;
+            if(jet.OnRunway)return true;
+            foreach(var d in armories){
+                float dx=transform.position.x-d.position.x,dz=transform.position.z-d.position.z;
+                if(dx*dx+dz*dz<=520f*520f)return true;
+            }
+            return false;
+        }
+    }
+    public bool CanRepair=>Active&&RepairNeeded&&InRepairSpot;
     public const float Reach=85;
     const string Ink="14283D",White="EDF2EC",Gold="FFB01F",Red="F45124",Teal="137487";
     Material Paint(string hex){
@@ -68,6 +108,30 @@ public class GroundCrew : MonoBehaviour
             return false;
         }
     }
+    public Transform AtArmory {
+        get {
+            if(!Active)return null;
+            foreach(var depot in armories){
+                var d=Position-depot.position;
+                if(d.x>=0 && d.x<4 && Mathf.Abs(d.z)<5 && Mathf.Abs(d.y)<3)return depot;
+            }
+            return null;
+        }
+    }
+    public bool AtFriendlyBase {
+        get {
+            if(!Active)return false;
+            if(desk&&desk.home){
+                float hx=Position.x-desk.home.position.x,hz=Position.z-desk.home.position.z;
+                if(hx*hx+hz*hz<2000f*2000f)return true;
+            }
+            foreach(var depot in armories){
+                float dx=Position.x-depot.position.x,dz=Position.z-depot.position.z;
+                if(dx*dx+dz*dz<900f*900f)return true;
+            }
+            return false;
+        }
+    }
     Vector3 Port {
         get {
             float side=transform.InverseTransformPoint(Position).x>=0?1:-1;
@@ -92,10 +156,10 @@ public class GroundCrew : MonoBehaviour
         motor=root.gameObject.AddComponent<CharacterController>();
         motor.height=1.94f;motor.radius=.36f;motor.center=Vector3.up*.98f;motor.stepOffset=.62f;motor.skinWidth=.04f;motor.minMoveDistance=0;
         suit=Instantiate(pilotArt,root,false);suit.gameObject.SetActive(true);
-        for(int i=0;i<2;i++){
-            legs[i]=suit.Find("Boot"+i);arms[i]=suit.Find("Arm"+i);
-        }
-        hand=Node("Grip",arms[1],Vector3.down*.56f);
+        rig=suit.GetComponent<PilotRig>();
+        if(rig&&!rig.bound)rig.Bind();
+        Transform gripParent=rig?rig.handR:null;
+        hand=Node("Grip",gripParent,Vector3.zero);
         nozzle=suit.Find("Nozzle");nozzle.SetParent(hand,false);
         hose=nozzle.gameObject.AddComponent<LineRenderer>();hose.sharedMaterial=Paint(Ink);
         hose.startWidth=hose.endWidth=.072f;hose.positionCount=17;hose.useWorldSpace=true;
@@ -113,14 +177,14 @@ public class GroundCrew : MonoBehaviour
         jet.OnFoot=true;fuselage.enabled=true;motor.gameObject.SetActive(true);
         ResetStep();tilt=15;yaw=Quaternion.LookRotation(Vector3.ProjectOnPlane(Closest().position-Position,Vector3.up)).eulerAngles.y;
         suit.rotation=Quaternion.Euler(0,yaw,0);
-        nozzle.gameObject.SetActive(false);return true;
+        nozzle.gameObject.SetActive(false);RepairProgress=0;Repairing=false;return true;
     }
     public bool TryBoard(){
-        if(!Active || !NearJet || Carrying)return false;
+        if(!Active || !NearJet || Carrying || jet.Crashed || !jet.Grounded || (Sortie.Instance&&Sortie.Instance.Parachuting))return false;
         Board();return true;
     }
     void Board(){
-        ResetStep();jet.OnFoot=false;source=null;Fueling=false;weapons.Service(0,false);fuselage.enabled=false;
+        ResetStep();jet.OnFoot=false;source=null;Fueling=false;RepairProgress=0;Repairing=false;weapons.Service(0,false);fuselage.enabled=false;
         motor.gameObject.SetActive(false);Cursor.lockState=CursorLockMode.None;
     }
     Transform Closest(){
@@ -132,12 +196,26 @@ public class GroundCrew : MonoBehaviour
     bool AtPump=>Vector3.Distance(Position,Closest().position)<3.2f;
     public string Hint=>Position.y<=0?"SWIM   /   SHIFT   FAST SWIM":Carrying?(AtPort?(jet.Fuel>=1?"FULL   /   Q  STOW HOSE":"HOLD E   /   REFUEL"):
         Vector3.Distance(Position,source.position)>Reach-1?"HOSE LIMIT   /   Q  STOW":"TO GOLD PORT BY COCKPIT   /   Q  STOW"):
+        Sortie.Live&&Sortie.Instance.CanClaimBackup?"E   /   CLAIM SAME-TYPE BACKUP":
+        Sortie.Live&&Sortie.Instance.RescuePending?"RESCUE ARRIVING   "+Mathf.CeilToInt(Sortie.Instance.RescueWait)+" s":
+        Sortie.Live&&Sortie.Instance.Ejected&&!AtFriendlyBase?"HOLD R   /   CALL RESCUE":
+        Sortie.Live&&Sortie.Instance.Ejected&&AtArmory!=null?"TO FRIENDLY ARMORY   /   CLAIM BACKUP":
+        CanRepair?(Repairing?"REPAIRING   "+Mathf.RoundToInt(RepairProgress*100)+"%   /   RELEASE E TO STOP":"HOLD E   /   REPAIR AIRFRAME + MODULES"):
         desk && desk.Available?(weapons.Full?"H   /   CHANGE AIRCRAFT":"H  CHANGE JET     /     HOLD E  REARM"):
         AtDepot?(weapons.Full?"AMMO FULL":"HOLD E   /   REARM"):
         AtPump?"E   /   TAKE NOZZLE":NearJet?"F  BOARD   /   E AT PUMP OR DEPOT":"YELLOW PUMP   /   RED AMMO SIGN";
     public void Interact(bool press,bool held,bool stow,float dt){
-        Fueling=false;if(!Active)return;
-        weapons.Service(dt,held && !Carrying && AtDepot);
+        Fueling=false;Repairing=false;if(!Active){RepairProgress=0;return;}
+        if(press&&!Carrying&&Sortie.Live&&Sortie.Instance.CanClaimBackup){Sortie.Instance.ClaimBackup();return;}
+        bool repairing=held && !Carrying && CanRepair;
+        if(repairing){
+            Repairing=true;RepairProgress=Mathf.Clamp01(RepairProgress+dt/6f);
+            if(RepairProgress>=1f){
+                jet.RepairAtField();RepairProgress=0;Repairing=false;
+                if(Sortie.Live)Sortie.Instance.PlayerRepaired();
+            }
+        }else RepairProgress=0;
+        weapons.Service(dt,held && !Carrying && AtDepot && !repairing);
         if(stow){source=null;nozzle.gameObject.SetActive(false);return;}
         if(!Carrying && press && AtPump){source=Closest();nozzle.gameObject.SetActive(true);}
         if(!Carrying)return;
@@ -152,27 +230,28 @@ public class GroundCrew : MonoBehaviour
         var walk=Quaternion.Euler(0,yaw,0)*Vector3.ClampMagnitude(new Vector3(axes.x,0,axes.y),1);
         bool moving=walk.sqrMagnitude>.01f;
         if(Position.y<=0){
-            ResetStep();
             if(Carrying){source=null;nozzle.gameObject.SetActive(false);}
             Stamina=Mathf.Max(0,Stamina-dt*(moving?(sprint?.32f:.23f):.16f));
             if(Stamina<=0){desk.ReturnHome();return;}
-            cycle+=dt*(moving?6:2);
+            cycle+=dt*(moving?(sprint?7.2f:5.8f):2.2f);
             Vector3 p=Position+walk*dt*(sprint?12:9);
-            p.y=-.55f+.09f*Mathf.Sin(cycle);
+            // Keep the shoulders/arms readable above the tactile ocean surface;
+            // the root still stays below y=0 so water state and shore logic are unchanged.
+            p.y=-.38f+.055f*Mathf.Sin(cycle);
             bool land=Physics.Raycast(p+walk*.6f+Vector3.up*15,Vector3.down,out var shore,16) && shore.collider.name=="Field";
             if(land)p=shore.point+Vector3.up*.15f;
             motor.enabled=false;motor.transform.position=p;motor.enabled=true;fall=0;
+            airTime=0;walkBlend=runBlend=carryBlend=0;
+            if(moving)yaw=Mathf.Atan2(walk.x,walk.z)*Mathf.Rad2Deg;
             suit.rotation=Quaternion.Euler(0,yaw,0);
-            if(land)return;
-            if(moving)suit.rotation=Quaternion.LookRotation(walk);
-            suit.rotation*=Quaternion.Euler(moving?66:20,0,0);
-            for(int i=0;i<2;i++){
-                float a=cycle+i*Mathf.PI;
-                arms[i].localRotation=Quaternion.Euler(moving?a*Mathf.Rad2Deg:15*Mathf.Sin(a),0,(i==0?-1:1)*32);
-                legs[i].localRotation=Quaternion.Euler(21*Mathf.Sin(a),0,0);
-            }
+            if(land){swimBlend=0;suit.localPosition=Vector3.zero;if(rig)rig.PoseGait(cycle,0,0,0,Time.time);return;}
+            swimBlend=Mathf.MoveTowards(swimBlend,moving?1f:0f,dt*4.5f);
+            suit.rotation*=Quaternion.Euler(Mathf.Lerp(20f,64f,swimBlend),0,0);
+            suit.localPosition=Vector3.zero;
+            if(rig)rig.PoseSwim(cycle,swimBlend,sprint?1f:0f,Time.time);
             return;
         }
+        swimBlend=0;
         if(Stamina<=0)exhausted=true;
         if(Stamina>=15)exhausted=false;
         bool run=moving && sprint && !exhausted;
@@ -181,7 +260,7 @@ public class GroundCrew : MonoBehaviour
         if(Carrying && Vector3.Distance(Position+shift,source.position)>Reach)shift=Vector3.zero;
         grace=motor.isGrounded?.095f:grace-dt;
         bool launch=jumpBuffer>0 && grace>0;
-        if(launch){jumpBuffer=grace=0;fall=7.4f;}
+        if(launch){jumpBuffer=grace=0;fall=7.4f;airTime=0f;}
         else {
             jumpBuffer-=dt;
             fall=motor.isGrounded?-2:Mathf.Max(-25,fall-18*dt);
@@ -190,20 +269,27 @@ public class GroundCrew : MonoBehaviour
         if((flags&CollisionFlags.Above)!=0)fall=Mathf.Min(0,fall);
         if(motor.isGrounded && fall< -5)landing=.21f;
         landing=Mathf.Max(0,landing-dt);
-        suit.localPosition=Vector3.down*(.11f*Mathf.Sin(Mathf.PI*landing/.21f));
         if(moving)suit.rotation=Quaternion.RotateTowards(suit.rotation,Quaternion.LookRotation(walk),dt*610);
         cycle+=dt*(run?13:9);
-        float stride=moving?Mathf.Sin(cycle)*(run?38:24):0;
-        legs[0].localRotation=arms[1].localRotation=Quaternion.Euler(stride,0,0);
-        legs[1].localRotation=arms[0].localRotation=Quaternion.Euler(-stride,0,0);
-        if(Airborne){
-            legs[0].localRotation=Quaternion.Euler(-42,0,0);
-            legs[1].localRotation=Quaternion.Euler(26,0,0);
-            arms[0].localRotation=Quaternion.Euler(27,0,-35);
-            arms[1].localRotation=Quaternion.Euler(-57,0,32);
+        walkBlend=Mathf.MoveTowards(walkBlend,moving?1f:0f,dt*9f);
+        runBlend=Mathf.MoveTowards(runBlend,run?1f:0f,dt*5f);
+        carryBlend=Mathf.MoveTowards(carryBlend,Carrying?1f:0f,dt*6f);
+        if(rig){
+            if(Airborne){
+                airTime+=dt;
+                float tuck=Mathf.Clamp01(airTime/.22f)*Mathf.Clamp01((.82f-airTime)/.30f);
+                suit.localPosition=Vector3.up*rig.PoseAir(tuck,Mathf.Clamp01(-fall/8f),carryBlend);
+            }else{
+                airTime=0f;
+                if(landing>0f){
+                    float amount=Mathf.Sin(Mathf.Clamp01(landing/.21f)*Mathf.PI*.5f);
+                    suit.localPosition=Vector3.up*rig.PoseLanding(amount,carryBlend);
+                }else{
+                    suit.localPosition=Vector3.up*rig.PoseGait(cycle,walkBlend,runBlend,carryBlend,Time.time);
+                }
+            }
         }
         if(Carrying){
-            arms[1].localRotation=Quaternion.Euler(-72,0,0);
             for(int i=0;i<=16;i++){
                 float t=i/16f;
                 var p=Vector3.Lerp(source.position+new Vector3(-.9f,1,0),hand.position,t);
@@ -211,8 +297,77 @@ public class GroundCrew : MonoBehaviour
             }
         }
     }
+    public void BeginParachute(Vector3 at){
+        if(!pilotArt)return;
+        ResetStep();source=null;Fueling=false;Repairing=false;RepairProgress=0;tilt=10f;cycle=0;Stamina=100;exhausted=false;
+        motor.gameObject.SetActive(true);motor.enabled=false;motor.transform.position=at;motor.enabled=true;
+        yaw=transform.eulerAngles.y;
+        if(!canopy){
+            canopy=new GameObject("Parachute canopy");canopy.transform.SetParent(suit,false);
+            // Seven overlapping cells make a continuous arched ram-air canopy
+            // instead of the old five separated cubes.
+            for(int i=0;i<7;i++){
+                var c=GameObject.CreatePrimitive(PrimitiveType.Cube);
+                Destroy(c.GetComponent<Collider>());c.transform.SetParent(canopy.transform,false);
+                float u=(i-3)/3f;
+                c.transform.localPosition=new Vector3(u*1.68f,-u*u*.42f,0);
+                c.transform.localScale=new Vector3(.59f,.24f,1.16f);
+                c.GetComponent<Renderer>().sharedMaterial=Paint(i%2==0?"F3F6EE":"F45124");
+            }
+            canopy.transform.localPosition=new Vector3(0,4.25f,0);
+            chuteLines=new LineRenderer[4];
+            for(int i=0;i<4;i++){
+                var line=new GameObject("Suspension line "+(i+1)).AddComponent<LineRenderer>();
+                line.transform.SetParent(canopy.transform,false);line.useWorldSpace=true;line.positionCount=2;
+                line.startWidth=line.endWidth=.014f;line.sharedMaterial=Paint("DAE6DC");
+                chuteLines[i]=line;
+            }
+        }
+        canopy.transform.localPosition=new Vector3(0,4.25f,0);canopy.transform.localRotation=Quaternion.identity;
+        canopy.SetActive(true);suit.rotation=Quaternion.Euler(8,yaw,0);Cursor.lockState=CursorLockMode.Locked;
+    }
+    public void Chute(Vector2 axes,float dt){
+        if(!Active)return;
+        float turn=Mathf.Clamp(axes.x,-1f,1f),pitch=Mathf.Clamp(axes.y,-1f,1f);
+        yaw+=turn*ChuteTurnRate*dt;
+        chuteBank=Mathf.MoveTowards(chuteBank,turn,dt*4.2f);
+        float target=pitch>.1f?ChuteForwardSpeed:pitch<-.1f?ChuteBrakeSpeed:ChuteNeutralSpeed;
+        chuteSpeed=Mathf.MoveTowards(chuteSpeed,target,dt*(target>chuteSpeed?24f:20f));
+        float descent=ChuteNeutralDescent+(pitch>0f?pitch*(ChuteDiveDescent-ChuteNeutralDescent):pitch*(ChuteNeutralDescent-ChuteBrakeDescent));
+        var fwd=Quaternion.Euler(0,yaw,0)*Vector3.forward;
+        motor.Move(fwd*chuteSpeed*dt+Vector3.down*descent*dt);
+        suit.rotation=Quaternion.Euler(8f-5f*pitch,yaw,-15f*chuteBank);
+        if(rig)rig.PoseParachute(chuteBank);
+        if(canopy){
+            canopy.transform.localPosition=new Vector3(-chuteBank*.30f,4.25f+Mathf.Sin(Time.time*3.2f)*.08f,-.08f-pitch*.20f);
+            canopy.transform.localRotation=Quaternion.Euler(-2f-pitch*4f,0f,-chuteBank*10f);
+            if(chuteLines!=null){
+                for(int i=0;i<chuteLines.Length;i++){
+                    float sx=(i&1)==0?-1f:1f,sz=(i&2)==0?-1f:1f;
+                    chuteLines[i].SetPosition(0,suit.TransformPoint(new Vector3(sx*.22f,1.46f,sz*.08f)));
+                    chuteLines[i].SetPosition(1,canopy.transform.TransformPoint(new Vector3(sx*1.48f,-.22f,sz*.5f)));
+                }
+            }
+        }
+        if(motor.isGrounded){
+            if(canopy)canopy.SetActive(false);tilt=0;ResetStep();landing=.32f;
+            if(Sortie.Live)Sortie.Instance.PilotLanded(false);
+            return;
+        }
+        if(Position.y<=.05f){
+            motor.enabled=false;var p=Position;p.y=-.38f;motor.transform.position=p;motor.enabled=true;
+            if(canopy)canopy.SetActive(false);tilt=0;ResetStep();
+            if(Sortie.Live)Sortie.Instance.PilotLanded(true);
+        }
+    }
     void Update(){
         if(Sortie.Block)return;
+        if(Sortie.Instance&&Sortie.Instance.Parachuting){
+            if(!Active)return;
+            Cursor.lockState=CursorLockMode.Locked;
+            Chute(new Vector2(Input.GetAxisRaw("Horizontal"),Input.GetAxisRaw("Vertical")),Time.deltaTime);
+            return;
+        }
         if(!Sortie.Instance && Input.GetKeyDown(KeyCode.R)){if(desk)desk.ReturnHome();else Board();return;}
         if(desk && desk.Open){Cursor.lockState=CursorLockMode.None;return;}
         if(!Sortie.Instance && Input.GetKeyDown(KeyCode.F2)){GroundTest();return;}
@@ -221,14 +376,24 @@ public class GroundCrew : MonoBehaviour
         }
         if(!Active)return;
         Cursor.lockState=CursorLockMode.Locked;
-        yaw+=Input.GetAxisRaw("Mouse X")*2.4f*Sortie.Mouse;tilt=Mathf.Clamp(tilt-Input.GetAxisRaw("Mouse Y")*2*Sortie.Mouse,-15,60);
+        yaw+=Input.GetAxisRaw("Mouse X")*2.4f*Sortie.Mouse;tilt=Mathf.Clamp(tilt-Input.GetAxisRaw("Mouse Y")*2*Sortie.Mouse*(Sortie.InvertY?-1f:1f),-15,60);
         if(Input.GetKeyDown(KeyCode.Space))Jump();
         Walk(new Vector2(Input.GetAxisRaw("Horizontal"),Input.GetAxisRaw("Vertical")),Input.GetKey(KeyCode.LeftShift),Time.deltaTime);
         Interact(Input.GetKeyDown(KeyCode.E),Input.GetKey(KeyCode.E),Input.GetKeyDown(KeyCode.Q),Time.deltaTime);
         
     }
+    public void TrainingAirborne(Vector3 at){
+        Board();jet.Restart();jet.transform.position=at;
+    }
     #if JET_QA
-    public void FlyCheck(){Board();jet.Restart();jet.transform.position=new Vector3(-180,280,-1320);}
+    public void FlyCheck(){Board();jet.Restart();jet.transform.position=WorldLayout.ScalePoint(new Vector3(-180,280,-1320));}
+    public bool SettingsWaterForTest(){
+        if(!Active)return false;
+        motor.enabled=false;motor.transform.position=new Vector3(-805,-.5f,7000);motor.enabled=true;
+        ResetStep();yaw=90;tilt=8;Stamina=100;exhausted=false;
+        suit.rotation=Quaternion.Euler(0,yaw,0);
+        return Active&&Position.y<=0;
+    }
     public void JumpCheck(){
         for(int i=0;i<25;i++)Walk(Vector2.zero,false,.02f);
         float start=Position.y,top=start;Jump();
@@ -256,7 +421,24 @@ public class GroundCrew : MonoBehaviour
         if(Physics.SphereCast(aim,.15f,q*Vector3.back,out var hit,dist))dist=Mathf.Max(.8f,hit.distance-.15f);
         cam.SetPositionAndRotation(aim-q*Vector3.forward*dist,q);
     }
+    public void CleanupTransient(){
+        if(canopy)canopy.SetActive(false);Repairing=false;RepairProgress=0;Fueling=false;source=null;
+        if(nozzle)nozzle.gameObject.SetActive(false);
+    }
+    #if JET_QA
+    public void TeleportForTest(Vector3 p){
+        if(!Active)return;
+        motor.enabled=false;motor.transform.position=p;motor.enabled=true;ResetStep();Stamina=100;exhausted=false;
+    }
+    #endif
+    #if JET_QA
+    public void PlaceNearJetForTest(){
+        if(!jet.OnFoot)return;
+        motor.enabled=false;motor.transform.position=transform.position+new Vector3(3.1f,.3f,2.2f);motor.enabled=true;
+        ResetStep();RepairProgress=0;Repairing=false;
+    }
+    #endif
     void OnDestroy(){
-        if(Application.isPlaying){if(stations)Destroy(stations.gameObject);foreach(var m in colors.Values)Destroy(m);}
+        if(Application.isPlaying){if(stations)Destroy(stations.gameObject);if(pilotTemplate)Destroy(pilotTemplate.gameObject);foreach(var m in colors.Values)Destroy(m);}
     }
 }

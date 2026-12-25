@@ -5,6 +5,9 @@ public partial class Sortie {
  readonly string[] names={"引擎","机枪","舵面","油箱","制动","热诱弹"};
  readonly string[] effects={"加速极速 +2%","微调弹道 +0.8°/秒","转向响应 +4%","耗油量 −6%","制动力 +8%","诱骗概率 +4%"};
  int mode,first=1,second=2,result;
+ #if JET_QA
+ [System.NonSerialized] public bool auditTab;
+ #endif
  float spin,angle,startAngle,goal;
  string stake="50",hint="",outcome="";
  Font font;
@@ -16,6 +19,8 @@ public partial class Sortie {
     if(bet==3)return n==a||n==b?5:0;
     return n%2==(bet==1?1:0)?2:0;
  }
+ public const int StakeCap=200, CloseBettingSeconds=180;
+ public static int MaxStake(int wallet)=>Mathf.Min(StakeCap,Mathf.Max(0,wallet/4));
  void BuildSites(){
     WorldArt();
  }
@@ -36,7 +41,9 @@ public partial class Sortie {
             angle=Mathf.Lerp(startAngle,goal,1-Mathf.Pow(spin/3,3));
             if(spin==0){
                 int prize=Odds(mode,first,second,result)*int.Parse(stake);
-                w.Score=(int)System.Math.Min(int.MaxValue,(long)w.Score+prize);outcome="开出 "+result+"    返还 "+prize+" 积分";
+                w.Score=(int)System.Math.Min(int.MaxValue,(long)w.Score+prize);
+                BattleReport.WagerSettled(activeWager,result,prize,w.Score,world.time);activeWager=0;
+                outcome="开出 "+result+"    返还 "+prize+" 积分";
             }
         }else if(Input.GetKeyDown(KeyCode.Escape)){
             if(panel==3)BackSettings();else panel=0;
@@ -70,15 +77,20 @@ public partial class Sortie {
         }
     }
     Txt(635,423,"投入积分");if(idle)stake=Field(756,419,225,stake,9);else Txt(760,423,stake);
-    bool valid=int.TryParse(stake,out int amount)&&amount>0&&amount<=Wallet && (long)Wallet+9L*amount<=int.MaxValue;
-    if(Btn(633,481,350,idle?"转动":"转动中…",true,idle&&valid&&world.time<Duration-3)){
+    int cap=MaxStake(Wallet);
+    bool closing=world.time>=Duration-CloseBettingSeconds;
+    bool valid=int.TryParse(stake,out int amount)&&amount>0&&amount<=cap&&(long)Wallet+9L*amount<=int.MaxValue;
+    if(Btn(633,481,350,idle?"转动":"转动中…",true,idle&&valid&&!closing)){
         w.Score-=amount;stake=amount.ToString();result=Random.Range(1,11);startAngle=angle%360;
-        goal=1800-(result-1)*36;spin=3;outcome="";
+        goal=1800-(result-1)*36;spin=3;outcome="";wagerId++;activeWager=wagerId;
+        BattleReport.WagerPlaced(activeWager,mode,amount,w.Score,world.time);
     }
-    Txt(635,544,world.time>=Duration-3?"本局停止下注":outcome!=""||valid?outcome:"请输入余额以内的正整数",18,false,gold);
+    string msg=outcome!=""?outcome:closing?"最后 3 分钟已封盘":valid?$"单注上限 {cap} 积分（余额 25%，最高 200）":"请输入 1–"+cap+" 的整数积分";
+    Txt(635,544,msg,18,false,gold);
     Txt(635,581,"倍率包含本金 · 仅使用本局积分",15,false,aqua);
  }
  void Interface(){
+    if(page==2 && panel==0 && !desk.Open && !minimapOpen && damageFlash>0f)DrawDamageFlash();
     if(page!=2 || panel!=0 || desk.Open)Box(-2000,-1000,5280,2720,new Color(.01f,.04f,.08f,page==0&&panel==0?0:page==1?.91f:.8f));
     if(page==0 && panel==3)Settings();
     else if(page==0)Title();
@@ -86,32 +98,41 @@ public partial class Sortie {
     else if(page==3)Results(true);
     else if(panel==3)Settings();
     else if(panel!=0){
-        Box(128,79,1024,579,ink);Box(128,79,1024,4,gold);Stripes(166,111,gold);
+        Card(128,79,1024,579,gold,.97f);Stripes(166,111,gold);
         Txt(213,96,panel==1?"配件商店":"幸运转盘",26,false,ivory,true);
         Txt(731,100,"积分   "+Wallet,20,false,gold,true);
         if(Btn(976,99,132,"关闭",false,spin<=0,42)){panel=0;return;}
         if(panel==2)Wheel();else Workshop();
     }else if(desk.Open)Hangar();
-    else if(Input.GetKey(KeyCode.Tab))Results(false);
+    else if(minimapOpen)MinimapOverlay();
+    else if(Input.GetKey(KeyCode.Tab)
+    #if JET_QA
+        ||auditTab
+    #endif
+        )Results(false);
     else Instruments();
-    if(page==2 && !desk.Open)ClockBar();
+    if(page==2 && !desk.Open && !minimapOpen)ClockBar();
     if(page==2 && world.time<1.1f){
         float a=1-Mathf.SmoothStep(0,1,world.time/1.1f);
         Box(-2000,-2000,5500,5000,Alpha(deep,a));
         Box(-2000,0,5500,360*a,deep);Box(-2000,720-360*a,5500,360*a,deep);
-        Txt(640,312,"群 岛 战 区",35,true,Alpha(ivory,a),true);
-        Txt(640,371,Me<3?"蓝方   /   主机场":"红方   /   主机场",19,true,Alpha(gold,a));
+        Txt(640,312,new[]{"群 岛 战 区","山 区 战 区","城 市 战 区"}[Mathf.Clamp(world.map,0,2)],35,true,Alpha(ivory,a),true);
+        Txt(640,371,Me<TeamSize?"蓝方   /   主机场":"红方   /   主机场",19,true,Alpha(gold,a));
     }
  }
  Camera view;
+ public int LastScreenAllies{get;private set;}
+ public int LastScreenEnemies{get;private set;}
  void FlightOverlay(float scale){
     if(!view)view=FindObjectOfType<ChaseView>().GetComponent<Camera>();
     Vector2 center=new Vector2(640,360);
-    Vector2 limits=new Vector2(Screen.width/(2*scale)-86,Screen.height/(2*scale)-91);
-    Vector2 previous=new Vector2(-9999,-9999);
-    for(int i=Me/3*3;i<Me/3*3+3;i++){
+    Vector2 limits=new Vector2(Mathf.Min(Screen.width/(2*scale)-86f,310f),Screen.height/(2*scale)-91);
+    Vector2[] markers=new Vector2[TotalPilots],dirs=new Vector2[TotalPilots],spots=new Vector2[TotalPilots];
+    float[] meters=new float[TotalPilots];int[] seats=new int[TotalPilots];bool[] outs=new bool[TotalPilots];int count=0,allyCount=0,enemyCount=0;
+    for(int i=0;i<TotalPilots;i++){
         var a=world.jets[i];
         if(i==Me || a.dead || !visual[i])continue;
+        if(i/TeamSize!=Me/TeamSize)enemyCount++;else allyCount++;
         Vector3 target=a.foot?a.person+Vector3.up*2:a.p;
         var local=view.transform.InverseTransformPoint(target);
         Vector2 d=new Vector2(local.x,-local.y);
@@ -120,19 +141,37 @@ public partial class Sortie {
         float edge=Mathf.Max(Mathf.Abs(d.x)/limits.x,Mathf.Abs(d.y)/limits.y);
         bool outside=local.z<=0 || edge>1;
         Vector2 pt=center+(outside?d/edge:d);
-        float meters=Vector3.Distance(crew.Active?crew.Position:transform.position,target);
-        string dist=meters>=1000?$"{meters/1000:0.0} km":$"{meters:0} m";
-        float y=pt.y-45;
-        if(Mathf.Abs(pt.x-previous.x)<135 && Mathf.Abs(y-previous.y)<30)y+=y<360?65:-32;
-        previous=new Vector2(pt.x,y);
-        Box(pt.x-66,y,132,26,ink);
-        Txt(pt.x,y-2,$"友 {i%3+1}   {dist}",15,true,aqua);
-        if(outside){
-            Txt(pt.x,pt.y-19,"▲",22,true,aqua,false,Mathf.Atan2(d.y,d.x)*Mathf.Rad2Deg+90);
+        markers[count]=pt;dirs[count]=d;outs[count]=outside;seats[count]=i;
+        meters[count]=Vector3.Distance(crew.Active?crew.Position:transform.position,target);count++;
+    }
+    LastScreenAllies=allyCount;LastScreenEnemies=enemyCount;
+    int placed=0;
+    for(int t=0;t<count;t++){
+        Vector2 pt=markers[t],d=dirs[t];int i=seats[t];
+        bool enemy=i/TeamSize!=Me/TeamSize;Color tone=enemy?coral:aqua;
+        float range=meters[t];string dist=range>=1000?$"{range/1000:0.0} km":$"{range:0} m";
+        float y=Mathf.Clamp(pt.y-45,84,622),baseY=y;
+        // Up to nine other aircraft can be close together on screen; stack labels
+        // upward and avoid both placed labels and every marker cross/arrow.
+        for(int attempt=0;attempt<16;attempt++){
+            float candidate=baseY-32f*attempt;
+            if(candidate<84f)break;
+            bool clash=false;
+            for(int p=0;p<placed;p++)if(Mathf.Abs(pt.x-spots[p].x)<140f&&Mathf.Abs(candidate-spots[p].y)<30f){clash=true;break;}
+            for(int p=0;p<count&&!clash;p++)if(Mathf.Abs(pt.x-markers[p].x)<82f&&markers[p].y>candidate-12f&&markers[p].y<candidate+38f){clash=true;break;}
+            y=candidate;if(!clash)break;
+        }
+        spots[placed++]=new Vector2(pt.x,y);
+        RoundBox(pt.x-66,y,132,26,Alpha(deep,.78f));
+        Txt(pt.x,y-2,$"{(enemy?"敌":"友")} {i%TeamSize+1}   {dist}",15,true,tone);
+        if(outs[t]){
+            Txt(pt.x,pt.y-19,"▲",22,true,tone,false,Mathf.Atan2(d.y,d.x)*Mathf.Rad2Deg+90);
+        }else if(enemy){
+            Box(pt.x-5,pt.y-5,10,10,tone,45f);Box(pt.x-3,pt.y-3,6,6,deep,45f);
         }else{
             for(int side=-1;side<=1;side+=2){
-                Box(pt.x-6+side*4,pt.y-5,12,2,aqua,side*45);
-                Box(pt.x-6+side*4,pt.y+3,12,2,aqua,-side*45);
+                Box(pt.x-6+side*4,pt.y-5,12,2,tone,side*45);
+                Box(pt.x-6+side*4,pt.y+3,12,2,tone,-side*45);
             }
         }
     }
@@ -150,7 +189,7 @@ public partial class Sortie {
     float margin=Airspace.Margin(transform.position);
     string status=jet.PowerCut?$"超高 · 动力中断   /   降至 {Airspace.RestartHeight} m 恢复":
         transform.position.y>Airspace.Ceiling-200?$"接近限高   {Airspace.Ceiling} m":"";
-    string wall=jet.TurningBack?"已触及边界 · 自动掉头":margin<450?$"距边界 {margin:0} m":"";
+    string wall=jet.TurningBack?"已触及边界 · 自动掉头":margin<225?$"距边界 {margin:0} m":"";
     if(status!=""){Box(420,180,440,34,ink);Txt(640,180,status,18,true,gold);}
     if(wall!=""){Box(465,218,350,34,ink);Txt(640,218,wall,18,true,gold);}
  }

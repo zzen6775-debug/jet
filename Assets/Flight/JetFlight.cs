@@ -6,9 +6,11 @@ public class JetFlight : MonoBehaviour
     public float pitchRate = 37, turnRate = 32;
     float baseLimit=163.3f;
     public float BoostLimit=>baseLimit*(1+.02f*Sortie.Level(0));
-    public void HitBy(int amount,bool fatal){if(Crashed)return; Health-=amount;if(fatal||Health<=0)Explode();}
+    public void HitBy(int amount,bool fatal){if(Crashed)return; Health=Mathf.Max(0,Health-amount);if(fatal||Health<=0)Explode();}
     float boostAccel=10;
     public void Tune(JetSpec spec){
+        float fraction=MaxHealth>0?Mathf.Clamp01(Health/MaxHealth):1f;
+        MaxHealth=spec.hp;Health=fraction*MaxHealth;
         cruise=spec.cruise;baseLimit=spec.boost;maximum=baseLimit+12;
         boostAccel=spec.accel;turnRate=spec.turn*1.5f;pitchRate=turnRate*37f/32f;
     }
@@ -25,7 +27,7 @@ public class JetFlight : MonoBehaviour
     public Quaternion Heading => Quaternion.Euler(pitch,yaw,0);
     float pitch,yaw,bank;
     Vector3 direction;
-    static readonly Vector3 spawn = new Vector3(0,230,-1050);
+ static readonly Vector3 spawn = WorldLayout.ScalePoint(new Vector3(0,230,-1050));
 
     // Only change the hot core and flame slots, never the shared wing paint.
     readonly System.Collections.Generic.List<(Renderer mesh,int slot,Color original,bool core)> outlets
@@ -72,7 +74,15 @@ public class JetFlight : MonoBehaviour
     public float safeKmh=270, safeAngle=8, damagePerKmh=.45f, damagePerDegree=3;
     public float takeoffKmh=216;
     const float Clearance=1.65f;
-    public float Health {get;private set;}
+    public float Health {get;private set;}=100f;
+    public float MaxHealth {get;private set;}=100f;
+    public int WingDamage {get;private set;}
+    public int EngineDamage {get;private set;}
+    public int TankDamage {get;private set;}
+    public int LastHitModule {get;private set;}=-1;
+    public const float TankLightLeak=.0015f,TankHeavyLeak=.0045f;
+    public float EngineFactor => EngineDamage>=2?.55f:EngineDamage==1?.80f:1f;
+    public float WingAuthority => WingDamage>=2?.65f:WingDamage==1?.82f:1f;
     public float LandingLoss {get;private set;}
     public float LandingAngle => Mathf.Asin(Mathf.Clamp01(-direction.y))*Mathf.Rad2Deg;
     public bool Grounded {get;private set;}
@@ -82,6 +92,34 @@ public class JetFlight : MonoBehaviour
     public float Damage(float kmh,float degrees){
         return Mathf.Max(0,kmh-safeKmh)*damagePerKmh+Mathf.Max(0,degrees-safeAngle)*damagePerDegree;
     }
+    public void SyncDamage(float hp,bool fatal,int wing,int engine,int tank,int lastModule){
+        if(Crashed)return;
+        WingDamage=Mathf.Clamp(wing,0,2);EngineDamage=Mathf.Clamp(engine,0,2);TankDamage=Mathf.Clamp(tank,0,2);LastHitModule=lastModule;
+        Health=Mathf.Clamp(hp,0,MaxHealth);
+        if(fatal||Health<=0){Health=0;Explode();}
+    }
+    public void SyncHealth(float hp,bool fatal)=>SyncDamage(hp,fatal,WingDamage,EngineDamage,TankDamage,LastHitModule);
+    public void RepairAtField(){
+        if(Crashed)return;
+        Health=MaxHealth;WingDamage=EngineDamage=TankDamage=0;LastHitModule=-1;LandingLoss=0;
+    }
+    public void EjectWreck(){
+        if(Crashed)return;
+        Health=0;Crashed=true;Speed=0;Grounded=OnRunway=Boosting=Braking=false;
+        if(Application.isPlaying){
+            GetComponent<JetWeapons>()?.Explosion();
+            transform.GetChild(0).gameObject.SetActive(false);
+        }
+    }
+    public void ParkAt(Vector3 pos,float facing){
+        Restart();Grounded=true;OnRunway=true;Speed=0;yaw=facing;
+        direction=Quaternion.Euler(0,yaw,0)*Vector3.forward;
+        transform.SetPositionAndRotation(pos,Quaternion.Euler(0,yaw,0));
+    }
+#if JET_QA
+    public void SetGroundedForTest(Vector3 pos,bool onRunway){Grounded=true;OnRunway=onRunway;Speed=0;transform.position=pos;}
+    public void SetFuelForTest(float value){Fuel=Mathf.Clamp01(value);}
+#endif
     static bool Surface(RaycastHit hit){
         if(hit.normal.y<.95f)return false;
         switch(hit.collider.name){
@@ -97,14 +135,23 @@ public class JetFlight : MonoBehaviour
             transform.GetChild(0).gameObject.SetActive(false);
         }
     }
+    public void WorldDamage(float amount,bool lethal=false){
+        if(Crashed)return;
+        bool dies=lethal||(amount>0&&amount>=Health);
+        if(amount<=0&&!dies)return;
+        Health=Mathf.Max(0,Health-amount);
+        if(dies){Health=0;Explode();}
+        if(Sortie.Live&&Sortie.Instance)Sortie.Instance.ReportEnvironmentLoss(Mathf.Max(0,amount),dies);
+    }
     void Contact(RaycastHit hit){
         LandingLoss=Damage(Speed*3.6f,LandingAngle);
-        if(LandingLoss>=Health){Explode();return;}
-        Health-=LandingLoss;
+        if(LandingLoss>0)WorldDamage(LandingLoss,LandingLoss>=Health);
+        if(Crashed)return;
         Grounded=true;OnRunway=hit.collider.name=="Runway";
         pitch=bank=turnInput=pitchInput=0;
         transform.SetPositionAndRotation(hit.point+Vector3.up*Clearance,Heading);
         direction=transform.forward;
+        if(Sortie.Live&&Sortie.Instance)Sortie.Instance.OnLocalTouchdown();
     }
     readonly Collider[] branches=new Collider[24];
     public float TreeDamage(float speed)=>speed*.58f;
@@ -115,16 +162,17 @@ public class JetFlight : MonoBehaviour
             var tree=branches[i];
             if(!tree.name.StartsWith("Tree"))continue;
             tree.gameObject.SetActive(false);
-            Health-=TreeDamage(Speed);
-            if(Health<=0){Explode();return;}
+            WorldDamage(TreeDamage(Speed));
+            if(Crashed)return;
         }
     }
     void GroundStep(float dt,float nose,float steer,bool boost,bool brake){
         if(Sortie.Live && Speed<.01f && Sortie.Instance.Holding)boost=false;
         Braking=brake;
-        Boosting=boost && !brake && Fuel>0;
+        Boosting=boost && !brake && Fuel>0 && EngineDamage<2;
         Fuel=Mathf.Max(0,Fuel-dt*(1-.06f*Sortie.Level(3))/(Boosting?180:1200));
-        Speed=Mathf.Clamp(Speed+dt*(brake?-22*(1+.08f*Sortie.Level(4)):Boosting?boostAccel+5:-2),0,maximum+BoostLimit-baseLimit);
+        if(TankDamage>0)Fuel=Mathf.Max(0,Fuel-dt*(TankDamage>=2?TankHeavyLeak:TankLightLeak));
+        Speed=Mathf.Clamp(Speed+dt*(brake?-22*(1+.08f*Sortie.Level(4)):Boosting?(boostAccel+5)*EngineFactor:-2),0,maximum+BoostLimit-baseLimit);
         turnInput=Ramp(turnInput,steer,dt);
         yaw+=turnInput*Mathf.Min(Speed*5,32)*dt*Mathf.Lerp(1,.28f,Speed/65);
         direction=Heading*Vector3.forward;
@@ -139,9 +187,9 @@ public class JetFlight : MonoBehaviour
         var p=transform.position+direction*Speed*dt;
         CheckTrees(p);if(Crashed)return;
         if(Speed>0 && Physics.SphereCast(transform.position,.95f,direction,out var obstacle,Speed*dt+1.5f)
-             && !Surface(obstacle)){Explode();return;}
+             && !Surface(obstacle)){WorldDamage(0,true);return;}
         if(!Physics.Raycast(p+Vector3.up,Vector3.down,out var floor,Clearance+1.8f) || !Surface(floor)){
-            Explode();return;
+            WorldDamage(0,true);return;
         }
         p.y=floor.point.y+Clearance;
         transform.position=p;OnRunway=floor.collider.name=="Runway";
@@ -149,8 +197,8 @@ public class JetFlight : MonoBehaviour
     public float wingHalfSpan=5.8f;
     public void ParkHome(){
         Restart();Grounded=OnRunway=true;Speed=0;
-        yaw=Sortie.BaseZ==0?0:180;
-        transform.SetPositionAndRotation(Sortie.Live?Sortie.Instance.MyParking:new Vector3(-16,10.15f,-3.7f),Heading);
+        yaw=Sortie.BaseZ<WorldLayout.CenterZ?0:180;
+        transform.SetPositionAndRotation(Sortie.Live?Sortie.Instance.MyParking:new Vector3(-16,10.15f,WorldLayout.HomeBlue-3.7f),Heading);
         direction=transform.forward;
     }
     public bool OnFoot {get; set;}
@@ -159,12 +207,12 @@ public class JetFlight : MonoBehaviour
     }
     public void GroundTest(){
         Restart();Grounded=OnRunway=true;Fuel=.35f;Speed=0;
-        transform.position=new Vector3(20,10.15f,-4);
+        transform.position=new Vector3(20,10.15f,WorldLayout.HomeBlue-4f);
     }
     public void Restart()
     {
         PowerCut=TurningBack=false;
-        Grounded=OnRunway=false;Health=100;LandingLoss=turnInput=pitchInput=0;
+        Grounded=OnRunway=false;Health=MaxHealth;WingDamage=EngineDamage=TankDamage=0;LastHitModule=-1;LandingLoss=turnInput=pitchInput=0;
         if(Application.isPlaying)transform.GetChild(0).gameObject.SetActive(true);
         transform.SetPositionAndRotation(spawn,Quaternion.identity);
         Speed=cruise; Fuel=1; Braking=Crashed=Boosting=false;
@@ -194,16 +242,17 @@ public class JetFlight : MonoBehaviour
         if(transform.position.y>=Airspace.Ceiling)PowerCut=true;
         if(transform.position.y<=Airspace.RestartHeight)PowerCut=false;
         Braking=brake;
-        Boosting=!PowerCut && boost && !brake && Fuel>0;
+        Boosting=!PowerCut && boost && !brake && Fuel>0 && EngineDamage<2;
         if(!PowerCut)Fuel=Mathf.Max(0,Fuel-dt*(1-.06f*Sortie.Level(3))/(Boosting?180f:300f));
-        float thrust=PowerCut||Fuel<=0?0:Boosting?6+boostAccel:6;
+        if(TankDamage>0)Fuel=Mathf.Max(0,Fuel-dt*(TankDamage>=2?TankHeavyLeak:TankLightLeak));
+        float thrust=(PowerCut||Fuel<=0?0:Boosting?6+boostAccel:6)*EngineFactor;
         float drag=6*Mathf.Pow(Speed/cruise,2)+Mathf.Abs(bank)*.026f;
         if(Boosting && Speed>cruise){
             float fraction=(Speed*Speed-cruise*cruise)/(BoostLimit*BoostLimit-cruise*cruise);
             drag=6+boostAccel*fraction+Mathf.Abs(bank)*.026f;
         }
         // Pilot authority is continuous. Neither pitch nor yaw is forced at low speed.
-        float control=ControlScale;
+        float control=ControlScale*WingAuthority;
         turnInput=Ramp(turnInput,steer,dt);
         pitchInput=Ramp(pitchInput,nose,dt);
         bank=Mathf.MoveTowards(bank,-turnInput*58*control,dt*110);
@@ -237,10 +286,10 @@ public class JetFlight : MonoBehaviour
         CheckTrees(transform.position+move);if(Crashed)return;
         if(Physics.SphereCast(transform.position,Clearance,direction,out var hit,move.magnitude)){
             if(direction.y<=0 && Surface(hit))Contact(hit);
-            else Explode();
+            else WorldDamage(0,true);
             return;
         }
-        if(transform.position.y+move.y<=Clearance){Explode();return;}
+        if(transform.position.y+move.y<=Clearance){WorldDamage(0,true);return;}
         var next=transform.position+move;
         if(next.y>=Airspace.Ceiling){
             next.y=Airspace.Ceiling;

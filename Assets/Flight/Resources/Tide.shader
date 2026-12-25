@@ -1,4 +1,8 @@
 Shader "Jet/Tide" {
+ Properties {
+  _Phase ("Time Phase 0=Day 1=Dusk 2=Night", Float)=1
+  _SunDir ("Sun or Moon Reflection Direction", Vector)=(.65,.37,.66,0)
+ }
  SubShader {Tags { "RenderType"="Opaque" }
  Pass {
  CGPROGRAM
@@ -6,6 +10,8 @@ Shader "Jet/Tide" {
  #pragma fragment frag
  #pragma multi_compile_fog
  #include "UnityCG.cginc"
+ float _Phase;
+ float4 _SunDir;
  struct V {float4 pos:SV_POSITION;float3 world:TEXCOORD0; UNITY_FOG_COORDS(1)};
  V vert(float4 p:POSITION){
     V o;o.world=mul(unity_ObjectToWorld,p).xyz;
@@ -27,17 +33,33 @@ Shader "Jet/Tide" {
     float sw=sin(p.x*.003+p.y*.01+t*.15)*cos(p.y*.018+p.x*.005);
     d+=sw*24+v*4;
     float fade=1-smoothstep(650,3200,range);
-    float3 c=lerp(float3(.009,.118,.276),float3(.004,.46,.57),1-smoothstep(-30,510,d));
-    c=lerp(c,float3(.125,.733,.61),1-smoothstep(0,132,d));
+    float phase=_Phase;
+    float3 deep,mid,shallow,reflectTint,glintTint,foam;
+    float glintAmt,foamAmt,lightPow;
+    if(phase<.5){
+        deep=float3(.004,.11,.255);mid=float3(.004,.38,.62);shallow=float3(.085,.70,.68);
+        reflectTint=float3(.60,.82,.96);glintTint=float3(1,.94,.78);glintAmt=1.04;foamAmt=.62;lightPow=17;
+        foam=float3(.88,1,.97);
+    }else if(phase<1.5){
+        deep=float3(.007,.072,.205);mid=float3(.003,.305,.435);shallow=float3(.085,.595,.505);
+        reflectTint=float3(.40,.60,.74);glintTint=float3(1.0,.83,.60);glintAmt=1.12;foamAmt=.67;lightPow=13;
+        foam=float3(.83,1,.94);
+    }else{
+        deep=float3(.0015,.012,.045);mid=float3(.004,.055,.15);shallow=float3(.02,.14,.19);
+        reflectTint=float3(.11,.22,.40);glintTint=float3(.55,.72,1.0);glintAmt=.38;foamAmt=.38;lightPow=22;
+        foam=float3(.28,.42,.58);
+    }
+    float3 c=lerp(deep,mid,1-smoothstep(-30,510,d));
+    c=lerp(c,shallow,1-smoothstep(0,132,d));
     c+=float3(.006,.013,.015)*floor(v*1.32)*(.18+.82*fade)+float3(.004,.026,.044)*sw;
     float fres=pow(saturate(1-view.y),6);
-    c=lerp(c,float3(.34,.656,.849),fres*.85);
-    float light=pow(saturate(dot(reflect(-view,float3(0,1,0)),normalize(float3(.65,.37,.66)))),13);
+    c=lerp(c,reflectTint,fres*.85);
+    float light=pow(saturate(dot(reflect(-view,float3(0,1,0)),normalize(_SunDir.xyz))),lightPow);
     float flecks=hash(floor(i.world.xz*float2(.22,.75)+float2(t*.25,t)));
     float glint=smoothstep(1.62,2.2,v+.5*flecks)*(.28+light)*fade;
-    c+=float3(.85,.91,.93)*(glint+light*(.06+.8*step(.86,flecks)*fade));
+    c+=glintTint*(glint+light*(.06+.8*step(.86,flecks)*fade))*glintAmt;
     float wave=smoothstep(.76,.95,sin(d*.206+t*1.66+v*.42))*(1-smoothstep(0,61,abs(d-18)));
-    c=lerp(c,float3(.83,1,.94),wave*.67);
+    c=lerp(c,foam,wave*foamAmt);
     float4 col=float4(c,1);UNITY_APPLY_FOG(i.fogCoord,col);return col;
  }
  ENDCG

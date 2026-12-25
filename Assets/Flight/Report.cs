@@ -3,33 +3,52 @@ using UnityEngine;
 public partial class Sortie {
  void Results(bool final){
     if(!final)Box(-2000,-1000,5280,2720,Alpha(deep,.81f));
-    Box(92,83,1096,554,Alpha(deep,.97f));
+    Card(92,83,1096,554,ivory,.97f);
     Box(92,83,548,4,aqua);Box(640,83,548,4,coral);
     string msg=world.blue==world.red?"平局":world.blue>world.red?"蓝方获胜":"红方获胜";
-    Txt(640,113,final?msg:"战况总览",35,true,final?gold:ivory,true);
-    Txt(640,177,final?"任务结束   /   个人结余   "+Wallet+" 积分":"计时空战    /    击落一架敌机得 100 分",17,true,mist);
+    Txt(640,100,final?"AFTER ACTION REPORT   /   SORTIE DEBRIEF":"TACTICAL OVERVIEW   /   HOLD TAB",11,true,gold,true);
+    Txt(640,118,final?msg:"战况总览",37,true,final?gold:ivory,true);
+    Txt(640,173,final?"任务结束   /   个人结余   "+Wallet+" 积分":"计时空战    /    击落一架敌机得 100 分",17,true,mist);
+    if(final){
+        if(PilotStore.Current==null)Txt(640,201,"登录本机账号后记录最近十局、个人最佳与勋章",13,true,mist);
+        else{
+            var c=PilotStore.EnsureCareer();
+            string badges="";
+            if(c.lowFuelLandings>0)badges+="低油着陆 ";
+            if(c.blackSmokeReturns>0)badges+="黑烟归航 ";
+            if(c.swimReturns>0)badges+="落海游回 ";
+            if(badges=="")badges="暂无";
+            Txt(640,201,"最近十局 "+c.recent.Length+"/10   个人最佳 "+c.bestScore+"   勋章 "+badges,13,true,gold);
+        }
+    }
     for(int side=0;side<2;side++){
         int x=128+524*side;
         var team=side==0?aqua:coral;
-        Txt(x,225,side==0?"蓝方    /    ALPHA":"红方    /    BRAVO",18,false,team,true);
-        Txt(x+424,213,(side==0?world.blue:world.red).ToString(),30,true,team,true);
-        Txt(x+18,280,"飞行员",15,false,mist);Txt(x+189,280,"战机",15,false,mist);
-        Txt(x+341,280,"击落",15,true,mist);Txt(x+423,280,"被击落",15,true,mist);
-        for(int row=0;row<3;row++){
-            int i=side*3+row,y=317+63*row;
+        Txt(x,243,side==0?"蓝方    /    ALPHA":"红方    /    BRAVO",18,false,team,true);
+        Txt(x+424,230,(side==0?world.blue:world.red).ToString(),32,true,team,true);
+        Box(x+1,269,477,1,Alpha(team,.28f));
+        Txt(x+18,274,"飞行员",14,false,mist);Txt(x+189,274,"战机",14,false,mist);
+        Txt(x+341,274,"击落",14,true,mist);Txt(x+423,274,"被击落",14,true,mist);
+        for(int row=0;row<TeamSize;row++){
+            int i=side*TeamSize+row,y=298+45*row;
             var a=world.jets[i];
-            Box(x,y,477,58,Alpha(blue,i==Me?.97f:.48f));
-            if(i==Me)Box(x,y,4,58,team);
-            string who=i==Me?(SignedIn==null?"我":ShortName(5)):world.seats[i]==0?"人机":"玩家 "+world.seats[i];
-            if(i==Me){Pic(faces[Portrait],x+13,y+10,38,38,Color.white);Txt(x+63,y+12,who,17,false,team,true);}
-            else Txt(x+17,y+12,"0"+(row+1)+"    "+who,17,false,ivory,true);
-            Txt(x+189,y+12,roles[a.model],17,false,ivory);
-            Txt(x+341,y+11,world.victories[i].ToString(),19,true,team,true);
-            Txt(x+423,y+11,world.losses[i].ToString(),19,true,ivory);
+            RoundBox(x,y,477,40,i==Me?Hex("123B50"):Alpha(Hex("0B2132"),.78f));
+            Box(x+10,y+6,3,28,Alpha(team,i==Me?1:.28f));
+            string who=FitName(PlayerLabel(i),6);
+            if(i==Me){Pic(faces[Portrait],x+23,y+5,30,30,Color.white);Txt(x+73,y+5,who,16,false,team,true);}
+            else Txt(x+17,y+5,"0"+(row+1)+"    "+who,16,false,ivory,true);
+            Txt(x+189,y+5,roles[a.model],16,false,ivory);
+            Txt(x+341,y+4,world.victories[i].ToString(),18,true,team,true);
+            Txt(x+423,y+4,world.losses[i].ToString(),18,true,ivory);
         }
     }
-    if(final){if(Btn(484,548,312,"返回主界面",true))Reload();}
-    else Txt(640,555,"松开 Tab 返回作战",16,true,mist);
+    if(final){
+        if(Host&&!lostHost&&world.phase==2){
+            if(Btn(128,548,334,"同房再来一局",true,true))Rematch();
+        }else Txt(128,563,lostHost?"房主已退出 · 请返回主界面":"等待房主开始下一局…",16,false,mist);
+        if(Btn(484,548,312,"返回主界面",false))Reload();
+    }
+    else Txt(640,530,"松开 Tab 返回作战",16,true,mist);
  }
  // One-bit silhouettes of the six items. Each group is a 9 x 9 sprite.
  static readonly int[][] glyphs={
@@ -57,7 +76,14 @@ public partial class Sortie {
         Txt(346,y+3,effects[i],17,false,mist);
         for(int j=0;j<5;j++)Box(584+j*34,y+13,28,14,j<lv[i]?gold:Hex("34536A"));
         Txt(796,y+3,lv[i]+" / 5",15,true,lv[i]==5?gold:ivory);
-        if(Btn(866,y-1,226,lv[i]>=5?"已满级":cost+" 积分    升级",false,lv[i]<5 && Wallet>=cost,46)){lv[i]++;w.Score-=cost;}
+        if(Btn(866,y-1,226,lv[i]>=5?"已满级":cost+" 积分    升级",false,lv[i]<5 && Wallet>=cost,46))BuyPart(i);
     }
+ }
+ bool BuyPart(int i){
+    if(i<0||i>5||lv[i]>=5)return false;
+    int cost=PartPrice(lv[i]);if(Wallet<cost)return false;
+    lv[i]++;w.Score-=cost;
+    BattleReport.UpgradePart(i,lv[i],cost,Wallet,world.time);
+    return true;
  }
 }

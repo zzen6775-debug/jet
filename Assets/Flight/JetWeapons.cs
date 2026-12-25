@@ -5,12 +5,36 @@ using System.Collections.Generic;
 public class JetWeapons : MonoBehaviour
 {
     public const int MaxFlares=5;
+    public const float OverheatRecovery=.15f;
+    public const float UnlimitedMissileCooldown=3f;
+    // Guided AAM balance. Heading rate is missileTurnAccel/missileSpeed.
+    // Legacy: 190 m/s, 25 turn coefficient. Fleet V2 first raised tracking to
+    // x4 (150 at 285 m/s, about 30.16 deg/s). Current missile update doubles
+    // speed again to 570 m/s (scale x3 over the 190 m/s legacy baseline) and
+    // strengthens the turn coefficient to 25 * 3 * 6 = 450, giving about
+    // 45.23 deg/s: six times the legacy angular rate and 1.5x the previous one.
+    public const float BaseMissileSpeed=190f,BaseMissileTurnAccel=25f;
+    public const float MissileSpeedScale=3f,MissileTurnRateScale=6f;
+    public const float TunedMissileSpeed=BaseMissileSpeed*MissileSpeedScale;
+    public const float TunedMissileTurnAccel=BaseMissileTurnAccel*MissileTurnRateScale*MissileSpeedScale;
+    // Tracer/gun bullets were 830 m/s; the current balance doubles them to
+    // 1660 m/s while keeping the same per-hit damage and tracer lifetime.
+    public const float BaseGunBulletSpeed=830f,GunBulletSpeedScale=2f,GunBulletSpeed=BaseGunBulletSpeed*GunBulletSpeedScale;
+    // Predictive lead applies only while the seeker is tracking the real
+    // aircraft. Once a flare becomes the goal the missile returns to pure
+    // pursuit, so countermeasure decoys keep working as before.
+    public const float MissileLeadGain=1f;
+    public static float GunHeatRate(int model)=>model==3?.22f:model==4?.30f:0f;
+    public static float GunCoolRate(int model)=>model==3?.22f:model==4?.26f:.24f;
     public int MaxMissiles {get;private set;}=3;
     public int MaxGun {get;private set;}=-1;
     public int Gun {get;private set;}=-1;
     public bool Empty => Gun==0 || (MaxMissiles>0 && Missiles==0) || Flares==0;
     public string GunLabel=>Gun<0?"UNLIMITED":Gun+" / "+MaxGun;
     public string MissileLabel=>MaxMissiles<=0?JetSpec.Capacity(MaxMissiles):Missiles+" / "+MaxMissiles;
+    public float Heat {get;private set;}
+    public bool Overheated {get;private set;}
+    public float MissileCooldown {get;private set;}
     readonly Dictionary<int,(int gun,int missiles)> saved=new Dictionary<int,(int,int)>();
     int active=-1,railCursor;
     public void Configure(int index){
@@ -33,7 +57,8 @@ public class JetWeapons : MonoBehaviour
     public float Hit {get;private set;}
     public float KillFlash {get;private set;}
     public float lockSeconds=1.2f, lockRange=900, lockCone=9;
-    public float missileSpeed=190f, missileTurnAccel=25f, missileLifetime=14;
+    public float missileSpeed=TunedMissileSpeed, missileTurnAccel=TunedMissileTurnAccel, missileLifetime=14;
+    public float MissileTurnRateDegrees=>missileTurnAccel/Mathf.Max(1f,missileSpeed)*Mathf.Rad2Deg;
     [Range(0,1)] public float flareChance=.65f;
     public int Flares {get;private set;}
     public bool Incoming => threat!=null && threat.goal==transform;
@@ -57,6 +82,8 @@ public class JetWeapons : MonoBehaviour
         public Transform body,goal;
         public float age,puff;
         public bool guided;
+        public Vector3 lastGoal,targetVelocity;
+        public bool hasLast,lead=true;
     }
     readonly List<Shot> shots=new List<Shot>();
     readonly List<Material> paints=new List<Material>();
@@ -65,10 +92,21 @@ public class JetWeapons : MonoBehaviour
     AudioClip gun,launch,bang,tick,ready;
     Material tracer,flame,smoke;
     bool tap;
+#if JET_QA
+    public bool TriggerQueuedForTest=>tap;
+    public void ArmTriggerForTest(){tap=true;}
+    int qaGunShots,qaLaunches;
+    public int GunShotsForTest=>qaGunShots;
+    public int LaunchesForTest=>qaLaunches;
+    public void LaunchForTest()=>Launch();
+#endif
     Material Ink(Color c){
         var m=new Material(Resources.Load<Shader>("Tracer"));m.color=c;paints.Add(m);return m;
     }
     public void Setup(){
+        // Scenes/prefabs serialized the legacy balance values; enforce the tuned
+        // numbers so player, AI and practice-range missiles all use them.
+        missileSpeed=TunedMissileSpeed;missileTurnAccel=TunedMissileTurnAccel;
         jet=GetComponent<JetFlight>();
         BindRails();
         FillStores();
@@ -139,6 +177,7 @@ public class JetWeapons : MonoBehaviour
     }
     void FillStores(){
         Flares=MaxFlares;Missiles=MaxMissiles;Gun=MaxGun;
+        Heat=0;Overheated=false;MissileCooldown=0;
         RefreshRails();
         RearmProgress=0;
     }
@@ -154,6 +193,7 @@ public class JetWeapons : MonoBehaviour
         RearmProgress=0;flareWait=alarm=notice=0;Defense="";threat=null;decoys.Clear();
         shots.Clear();targets.Clear();health.Clear();
         Kills=0;Target=null;Lock=Hit=KillFlash=cooldown=beep=0;tap=false;
+        Heat=0;Overheated=false;MissileCooldown=0;
         if(Sortie.Instance){awaitingFlight=false;return;}
         awaitingFlight=wait || jet.Grounded;
         if(awaitingFlight)return;
@@ -198,6 +238,9 @@ public class JetWeapons : MonoBehaviour
     void Fire(){
         if(Gun==0)return;
         if(Gun>0)Gun--;
+#if JET_QA
+        qaGunShots++;
+#endif
         rightGun=!rightGun; Play(gun,.38f);
         var p=transform.position+transform.forward*7+transform.right*(rightGun?.85f:-.85f);
         var b=Cube(p,new Vector3(.23f,.23f,9),tracer);
@@ -206,6 +249,7 @@ public class JetWeapons : MonoBehaviour
     }
     void Launch(){
         if(Missiles==0 || rails.Count==0)return;
+        if(MaxMissiles<0 && MissileCooldown>0)return;
         var rail=Missiles<0?rails[railCursor++%rails.Count]:rails[--Missiles];
         if(Missiles>=0)rail.enabled=false;
         var b=Instantiate(rail.gameObject,rail.transform.position,rail.transform.rotation,range);
@@ -214,6 +258,10 @@ public class JetWeapons : MonoBehaviour
         carrier.SetPositionAndRotation(b.transform.position,transform.rotation);
         b.transform.localScale=rail.transform.lossyScale;b.transform.SetParent(carrier,true);
         var exhaust=Cube(carrier.position-carrier.forward*2,Vector3.one*.68f,flame);exhaust.SetParent(carrier,true);
+#if JET_QA
+        qaLaunches++;
+#endif
+        if(MaxMissiles<0)MissileCooldown=UnlimitedMissileCooldown;
         shots.Add(new Shot{body=carrier,goal=Target,guided=true});Play(launch,.58f);
     }
     bool Visible(Transform t,out float angle){
@@ -268,14 +316,14 @@ public class JetWeapons : MonoBehaviour
         // One roll per missile per burst. Never roll again on subsequent frames.
         foreach(var s in shots){
             if(!s.guided || s.goal!=transform)continue;
-            if(flareChance>=1 || Random.value<flareChance+.04f*Sortie.Level(5))s.goal=lure;
+            if(flareChance>=1 || Random.value<flareChance+.04f*Sortie.Level(5)){s.goal=lure;s.lead=false;}
         }
     }
     public void RemoteBurst(Transform t,int level){
         if(!t)return;
         var flare=Cube(t.position-t.forward*6,Vector3.one*.7f,tracer);
         decoys.Add(new Decoy{body=flare,velocity=t.forward*50+t.right*20});
-        foreach(var s in shots)if(s.guided && s.goal==t && Random.value<flareChance+.04f*level)s.goal=flare;
+        foreach(var s in shots)if(s.guided && s.goal==t && Random.value<flareChance+.04f*level){s.goal=flare;s.lead=false;}
     }
     float warning;
     public void Warn(){warning=.32f;}
@@ -321,6 +369,13 @@ public class JetWeapons : MonoBehaviour
         if(!targets.Contains(t))targets.Add(t);
         if(active)health[t]=100;else health.Remove(t);
     }
+    public bool IsGuidedAt(Transform t){
+        foreach(var s in shots)if(s.guided&&s.goal==t&&s.age<4f)return true;
+        return false;
+    }
+#if JET_QA
+    public void LaunchAtForTest(Transform goal){Target=goal;Launch();}
+#endif
     public void Forget(Transform t){targets.Remove(t);health.Remove(t);}
     void FlyShots(float dt){
         for(int i=shots.Count-1;i>=0;i--){
@@ -328,12 +383,22 @@ public class JetWeapons : MonoBehaviour
             if(s.guided){
                 if(s.goal && s.goal.gameObject.activeInHierarchy){
                     if(Sortie.Live && s!=threat)Sortie.Instance.Alert(s.goal);
-                    var aim=s.goal.position-b.position;
+                    Vector3 goalPos=s.goal.position;
+                    if(s.lead){
+                        if(s.hasLast&&dt>0f)s.targetVelocity=Vector3.ClampMagnitude((goalPos-s.lastGoal)/dt,360f);
+                        s.lastGoal=goalPos;s.hasLast=true;
+                    }
+                    Vector3 intercept=goalPos;
+                    if(s.lead){
+                        float flight=Mathf.Clamp(Vector3.Distance(goalPos,b.position)/Mathf.Max(1f,missileSpeed),0f,1.2f);
+                        intercept+=s.targetVelocity*(flight*MissileLeadGain);
+                    }
+                    var aim=intercept-b.position;
                     if(Vector3.Angle(b.forward,aim)>55)s.goal=null;
                     else b.forward=Vector3.RotateTowards(b.forward,aim.normalized,dt*missileTurnAccel/missileSpeed,0);
                 }
                 if(Application.isPlaying && (s.puff-=dt)<=0){
-                    s.puff=.034f;
+                    s.puff=.017f;
                     var puff=Cube(b.position-b.forward*2.3f,Vector3.one*.7f,smoke);
                     Destroy(puff.gameObject,.38f);
                 }
@@ -347,7 +412,7 @@ public class JetWeapons : MonoBehaviour
                 }
                 b.forward=Vector3.RotateTowards(b.forward,aim,.8f*Sortie.Level(1)*Mathf.Deg2Rad*dt,0);
             }
-            float step=dt*(s.guided?missileSpeed:830);
+            float step=dt*(s.guided?missileSpeed:GunBulletSpeed);
             bool wall=Physics.Raycast(b.position,b.forward,out var hit,step);
             float nearest=wall?hit.distance:step;
             if(s==threat){
@@ -378,7 +443,7 @@ public class JetWeapons : MonoBehaviour
                 victim=t;nearest=along;
             }
             b.position+=b.forward*nearest;
-            if(victim && Sortie.Live){Sortie.Instance.Impact(victim,s.guided?100:20);Hit=.15f;Spark(b.position,s.guided);}
+            if(victim && Sortie.Live){var fs=JetSpec.Fleet[Mathf.Clamp(active,0,JetSpec.Fleet.Length-1)];Sortie.Instance.Impact(victim,s.guided?fs.missileDamage:fs.gunDamage,s.guided?"missile":"gun");Hit=.15f;Spark(b.position,s.guided);}
             else if(victim){
                 health[victim]-=s.guided?100:20;Hit=.15f;
                 if(health[victim]<=0){
@@ -413,7 +478,22 @@ public class JetWeapons : MonoBehaviour
             if(!Sortie.Instance)t.position+=t.forward*(82+i*4)*dt;
         }
         cooldown=Mathf.Max(0,cooldown-dt);
-        if(trigger && Gun!=0 && !jet.Crashed && !jet.Grounded && cooldown<=0){Fire();cooldown=.06f;}
+        MissileCooldown=Mathf.Max(0,MissileCooldown-dt);
+        bool wants=trigger && Gun!=0 && !jet.Crashed && !jet.Grounded && !jet.OnFoot;
+        float rate=GunHeatRate(active),cool=GunCoolRate(active);
+        if(rate>0){
+            if(Overheated){
+                Heat=Mathf.Max(0,Heat-cool*dt);
+                if(Heat<=OverheatRecovery)Overheated=false;
+            }else if(wants){
+                Heat=Mathf.Min(1,Heat+rate*dt);
+                if(Heat>=1)Overheated=true;
+            }else Heat=Mathf.Max(0,Heat-cool*dt);
+        }else{
+            Heat=Mathf.Max(0,Heat-cool*dt);
+            if(Overheated&&Heat<=OverheatRecovery)Overheated=false;
+        }
+        if(wants && cooldown<=0 && !(MaxGun<0&&Overheated)){Fire();cooldown=.06f;}
         Countermeasures(dt);
         FlyShots(dt);
     }

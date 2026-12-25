@@ -53,12 +53,15 @@ public partial class Sortie {
  static readonly Color greySteel=Hex("7090AB");
  void SettingsButton(){
     var r=new Rect(899,41,310,61);
-    Box(r.x,r.y,r.width,r.height,r.Contains(pointer)?blue:Alpha(deep,.93f));
-    Pic(faces[Portrait],909,49,45,45,ivory);
-    Txt(968,55,ShortName(8),16,false,ivory,true);
-    Box(1119,57,1,29,Alpha(mist,.42f));Txt(1163,55,"设置",17,true,gold,true);
+    RoundBox(r.x+3,r.y+6,r.width,r.height,new Color(0,0,0,.24f));
+    RoundBox(r.x,r.y,r.width,r.height,r.Contains(pointer)?Alpha(Hex("123A50"),.96f):Alpha(deep,.86f));
+    Box(r.x+20,r.y+3,58,1,Alpha(gold,.72f));
+    Pic(faces[Portrait],909,48,47,47,ivory);
+    Txt(968,48,ShortName(8),16,false,ivory,true);
+    Txt(968,73,SignedIn==null?"GUEST PILOT":"PILOT ONLINE",9,false,mist);
+    Box(1119,57,1,29,Alpha(mist,.32f));Txt(1163,55,"设置",17,true,gold,true);
     if(Click(r))panel=3;
- }
+  }
  void HideLogin(){
     foreach(var f in new[]{callSign,passcode,repeat}){
         f.DeactivateInputField();f.text="";f.gameObject.SetActive(false);
@@ -74,10 +77,22 @@ public partial class Sortie {
     if(callSign)HideLogin();
     registering=false;notice="";guide=-1;
  }
- void CloseGuide(){
-    if(PilotStore.Complete()){guide=-1;notice="";}
-    else notice="未能保存阅读进度，请重试";
- }
+    void CloseGuide(){
+        bool saved=SignedIn!=null?PilotStore.Complete():PilotStore.CompleteGuest();
+        if(!saved){notice="未能保存阅读进度，请重试";return;}
+        guide=-1;notice="";
+        if(guestGuideReturn){guestGuideReturn=false;page=1;panel=0;}
+    }
+    void EnterLobbyFromTitle(){
+        if(SignedIn==null&&!PilotStore.GuestBriefed){
+            rookieCoach=true;guestGuideReturn=true;guide=0;panel=3;return;
+        }
+        page=1;
+    }
+    string RookieGroundTip(){
+        if(!rookieCoach||!crew.Active||crew.Position.y<=0||crew.Carrying||crew.NearJet)return "";
+        return "WASD 走向金色标记的飞机  ·  H 可进机库";
+    }
  async void Authenticate(){
     if(working)return;
     if(registering && passcode.text!=repeat.text){notice="两次输入的密码不同";return;}
@@ -95,17 +110,19 @@ public partial class Sortie {
     Txt(x,y,title,16,false,ivory,true);
     if(help!="")Txt(x+95,y,help,14,false,mist);
     field.interactable=!working;field.textComponent.fontSize=Mathf.RoundToInt(18*unit);
+    RoundBox(x,y+35,width,44,field.isFocused?Alpha(Hex("16465F"),.97f):Alpha(Hex("0D293D"),.92f));
     Put((RectTransform)field.transform,x,y+35,width,44);
-    Box(x,y+77,width,2,field.isFocused?aqua:blue);
+    Box(x+8,y+77,width-16,2,field.isFocused?aqua:Alpha(blue,.9f));
  }
  void Settings(){
     if(guide>=0){Briefing();return;}
     if(registering){RegisterPanel();return;}
-    Box(106,78,1068,564,ink);Box(106,78,1068,4,gold);
+    Card(106,78,1068,564,gold,.97f);
+    Txt(148,89,"SYSTEM   /   PREFERENCES",10,false,gold,true);
     Stripes(148,121,gold);Txt(193,102,"设置",31,false,ivory,true);
-    if(page==2)Txt(370,113,"对局仍在进行，飞机会继续滑行或飞行",15,false,gold);
+    if(page==2)Txt(304,113,"对局进行中 · 战机会继续飞行",15,false,gold);
     if(Btn(1010,102,126,"返回",false,!working,43)){BackSettings();return;}
-    Box(146,169,982,1,blue);Box(638,194,1,400,blue);
+    Box(146,169,982,1,Alpha(mist,.22f));Box(638,194,1,400,Alpha(mist,.16f));
     Txt(149,188,"飞行员账号",22,false,ivory,true);
     Txt(457,193,"仅保存在本机",15,false,mist);
     if(SignedIn==null){
@@ -123,12 +140,12 @@ public partial class Sortie {
         Txt(149,461,"登出后仍可使用游客身份继续游戏。",16,false,mist);
         if(Btn(149,532,443,"登出账号",false,!working)){PilotStore.SignOut();LoadOptions();notice="";}
     }
-    Txt(690,188,"声音与控制",22,false,ivory,true);
+    Txt(690,188,"声音、显示与控制",22,false,ivory,true);
     for(int i=0;i<2;i++){
-        int y=255+i*67;
+        int y=236+i*47;
         Txt(690,y+5,i==0?"游戏音量":"鼠标灵敏度",17,false,ivory);
         Txt(989,y+5,(i==0?master:sensitivity).ToString("P0"),17,true,aqua,true);
-        bool minus=Btn(865,y,56,"−",false,true,44),plus=Btn(1071,y,56,"+",false,true,44);
+        bool minus=Btn(865,y,56,"−",false,true,40),plus=Btn(1071,y,56,"+",false,true,40);
         if(minus||plus){
             float d=minus?-.1f:.1f;
             if(i==0){master=Mathf.Clamp01(master+d);AudioListener.volume=master;PlayerPrefs.SetFloat(PilotStore.Preference("Volume"),master);}
@@ -136,14 +153,25 @@ public partial class Sortie {
             PlayerPrefs.Save();
         }
     }
-    Box(690,402,437,1,blue);
-    if(Btn(690,470,437,"新手指引    /    5 页",false,!working)){HideLogin();guide=0;notice="";}
+    Txt(690,335,"显示缩放",17,false,ivory);Txt(989,335,uiScale.ToString("P0"),17,true,aqua,true);
+    bool shrink=Btn(865,330,56,"−",false,true,40),grow=Btn(1071,330,56,"+",false,true,40);
+    if(shrink||grow){uiScale=Mathf.Clamp(uiScale+(grow?.1f:-.1f),.8f,1f);PlayerPrefs.SetFloat(PilotStore.Preference("UiScale"),uiScale);PlayerPrefs.Save();}
+    Txt(690,382,"显示模式",17,false,ivory);
+    if(Btn(909,377,104,"全屏",fullscreen,true,40))SetFullscreenOption(true);
+    if(Btn(1021,377,104,"窗口",!fullscreen,true,40))SetFullscreenOption(false);
+    Txt(690,429,"Y 轴反转",17,false,ivory);
+    if(Btn(997,424,130,invertY?"已开启":"关闭",invertY,true,40)){invertY=!invertY;PlayerPrefs.SetInt(PilotStore.Preference("InvertY"),invertY?1:0);PlayerPrefs.Save();}
+    Txt(690,476,"弹射键",17,false,ivory);
+    if(Btn(997,471,130,EjectKeyName,false,true,40)){ejectSlot=(ejectSlot+1)%ejectKeyChoices.Length;PlayerPrefs.SetInt(PilotStore.Preference("EjectSlot"),ejectSlot);PlayerPrefs.Save();}
+    Box(690,516,437,1,Alpha(mist,.20f));
+    if(Btn(690,526,437,"新手指引    /    5 页",false,!working,40)){HideLogin();guide=0;notice="";}
     if(page==2){
-        if(Btn(690,532,437,Host?"结束房间并返回主界面":"离开房间并返回主界面",false,!working))Reload();
-    }else if(Btn(690,532,437,"返回主界面",false,!working))BackSettings();
+        if(Btn(690,572,437,Host?"结束房间并返回主界面":"离开房间并返回主界面",false,!working))Reload();
+    }else if(Btn(690,572,437,"返回主界面",false,!working))BackSettings();
  }
  void RegisterPanel(){
-    Box(106,63,1068,594,ink);Box(106,63,1068,4,gold);
+    Card(106,63,1068,594,gold,.97f);
+    Txt(149,76,"NEW PILOT   /   LOCAL ONLY",10,false,gold,true);
     Stripes(149,106,gold);Txt(194,89,"创建账号",29,false,ivory,true);
     if(Btn(997,87,132,"返回登录",false,!working,44)){BackSettings();return;}
     Box(149,157,980,1,blue);

@@ -17,14 +17,14 @@ public partial class Sortie {
      "平缓接地","下降角不超过 8°，速度不超过 270 km/h。","避开树木，按住空格刹停，再按 F 下机。",
      "使用加油枪","在黄色油泵旁按 E，贴近座舱侧面的金色油口。","按住 E 加油，完成后按 Q 收起油枪。",
      "补弹与改装","在己方武器库门口按住 E 补弹。","到 SHOP 柜台按 E，配件最多升至 5 级。"},
-    {"为队伍赢下比赛","群岛争夺","蓝红双方各 3 人，空位由人机补齐。",
-     "20 分钟比拼阵营得分","击落敌机，阵营加 100 分，个人获得 250 分。","按住 Tab 看战况，消费不会扣除阵营得分。",
+    {"为队伍赢下比赛","群岛争夺","蓝红双方各 5 人，空位由人机补齐。",
+     "20 分钟比拼阵营得分","击落敌机，阵营加 100 分，个人获得 250 分。","按住 Tab 看战况 · 按 M 唤出小地图，消费不扣阵营分。",
      "第 2 分钟起，沿光柱找球","金色加 200 积分，紫色随机升级一项配件。","降落后下机，靠近光柱底部的球按 E 拾取。",
      "规划你的积分","开局有 200 分，只能在己方主机场逐级买战机。","机型、升级和余额仅本局有效。"}
  };
  void Diagram(int g){
     void Pin(int x,int y,string text,Color color){
-        Box(x-56,y-57,112,29,Alpha(deep,.95f));Txt(x,y-58,text,15,true,color,true);
+        RoundBox(x-56,y-57,112,29,Alpha(deep,.92f));Txt(x,y-58,text,15,true,color,true);
         Box(x-1,y-28,2,21,deep);Box(x-5,y-5,10,10,deep,45);Box(x-3,y-3,6,6,color,45);
     }
     if(g==0){
@@ -46,12 +46,14 @@ public partial class Sortie {
  void Briefing(){
     int g=guide;
     if(!cards[g])cards[g]=Resources.Load<Texture2D>("coast-Card"+(g+1));
-    Box(56,78,1168,572,ink);Box(56,78,1168,4,gold);
+    Card(56,78,1168,572,gold,.97f);
     Stripes(91,118,gold);
+    Txt(138,89,"FLIGHT MANUAL   /   FIELD GUIDE",10,false,gold,true);
     Txt(138,105,"新手指引    /    "+lessons[g,1],20,false,ivory,true);
     Txt(1000,103,$"0{g+1}   /   05",19,true,mist,true);
-    if(Btn(1077,100,111,SignedIn!=null&&!SignedIn.briefed?"跳过":"关闭",false,true,43)){CloseGuide();return;}
-    Box(90,160,1098,1,blue);
+    bool firstRun=(SignedIn!=null&&!SignedIn.briefed)||(SignedIn==null&&!PilotStore.GuestBriefed);
+    if(Btn(1077,100,111,firstRun?"跳过":"关闭",false,true,43)){CloseGuide();return;}
+    Box(90,160,1098,1,Alpha(mist,.22f));
     Box(90,186,594,336,blue);
     Pic(cards[g],92,188,590,332,Color.white);
     Diagram(g);
@@ -59,13 +61,13 @@ public partial class Sortie {
     Txt(719,175,lessons[g,0],28,false,ivory,true);
     for(int j=0;j<3;j++){
         int y=234+j*103;
-        Box(720,y+5,29,24,blue);
+        RoundBox(720,y+5,29,24,Alpha(Hex("12384D"),.94f));
         Txt(734,y+2,"0"+(j+1),14,true,aqua,true);
         Txt(761,y,lessons[g,3+j*3],18,false,gold,true);
         Txt(720,y+30,lessons[g,4+j*3],16,false,ivory);
         Txt(720,y+56,lessons[g,5+j*3],16,false,ivory);
     }
-    Box(90,569,1098,1,blue);
+    Box(90,569,1098,1,Alpha(mist,.22f));
     for(int j=0;j<5;j++)Box(92+j*44,605,36,5,j==g?gold:j<g?aqua:blue);
     if(notice!="")Txt(333,591,notice,14,false,coral);
     if(Btn(719,583,173,"上一页",false,g>0,47)||g>0&&Input.GetKeyDown(KeyCode.LeftArrow))guide--;
